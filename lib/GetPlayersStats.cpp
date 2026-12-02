@@ -9,7 +9,7 @@
 using namespace std;
 
 
-void GetPlayersStats::Gets(string account_ids, PlayersStats *playerStat)
+void GetPlayersStats::Gets(string account_ids, PlayersStats *playerStat, std::vector<int> *null_ids)
 {
     string post_data = field +"&account_id="+account_ids;
 
@@ -57,7 +57,16 @@ void GetPlayersStats::Gets(string account_ids, PlayersStats *playerStat)
             int battles,dcp,dmg,frags,spot,wins;
 
             account_id = stoi(x.key());
-            
+
+            if (x.value().is_null())
+            {
+                // API vracia null pre zmazany ucet (MissingStats v PlayersWN8v2)
+                cout << "GetPlayersStats: account_id " << account_id << " - API vratilo null (zmazany ucet?)" << endl;
+                if (null_ids != nullptr) {
+                    null_ids->push_back(account_id);
+                }
+            }
+
             if(x.value() != NULL)
             {
                 try {

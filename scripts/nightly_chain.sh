@@ -6,7 +6,8 @@
 #   2. PlayersVehicleDelta   denne prirastky po tankoch (cita historiu z kroku 1)
 #   3. PlayersWN8Recent      WN8 za 7/14/28 dni (cita delty z kroku 2)
 #   4. PlayersVehicleStat    stav hracov po tankoch (active = hraci s historiou za vcera)
-#   5. PlayersWN8v2          WN8 vsetkych hracov z API (trva ~1 h; od historie nezavisi)
+#   5. PlayersWN8v2          WN8 vsetkych hracov z API (trva ~1 h; od historie nezavisi);
+#                            zmazane ucty zapise do players_dead
 #
 # Krok, ktory zlyha, reťazec nezastavi - dalsie kroky pracuju s tym, co je v DB. Zlyhania sa
 # zapisu do NightlyChain.txt. Druhy sucasny beh sa odmietne (flock), aby sa kroky neprekryvali.
@@ -60,6 +61,8 @@ fi
 run PlayersVehicleDelta
 run PlayersWN8Recent
 run PlayersVehicleStat active
+# WN8_MARK_DEAD=1: ucty, pre ktore API vrati null (zmazane), zapise do players_dead (max 500 za beh)
+export WN8_MARK_DEAD=1
 run PlayersWN8v2
 
 log "=== retazec koniec ==="

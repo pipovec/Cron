@@ -29,6 +29,9 @@ constexpr const char* kMasterQuery =
 constexpr int kDefaultBatchSize = 100;
 constexpr int kSaveThreshold = 5000;
 constexpr size_t kDefaultNumThreads = 6;
+// Poistka: ak API v jednom behu vrati null pre viac uctov, ide skor o chybu API nez o zmazane ucty
+// a do players_dead sa nezapisuje nic (zaznam v players_dead vedie cez delete_dead_players.sh k zmazaniu).
+constexpr size_t kMaxDeadPerRun = 500;
 
 using Wn8Values = std::unordered_map<int, float>;
 
@@ -106,6 +109,26 @@ public:
 
 private:
     Wn8Values data_;
+    mutable std::mutex mtx_;
+};
+
+class DeadIds {
+public:
+    void Add(const std::vector<int>& ids) {
+        if (ids.empty()) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mtx_);
+        data_.insert(data_.end(), ids.begin(), ids.end());
+    }
+
+    std::vector<int> Get() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return data_;
+    }
+
+private:
+    std::vector<int> data_;
     mutable std::mutex mtx_;
 };
 
@@ -325,8 +348,34 @@ void SaveWN8Values(const Wn8Values& wn8_values) {
     }
 }
 
+// Ucty, pre ktore API vratilo null, zapise do players_dead (zmaze ich delete_dead_players.sh).
+// Vrati pocet novo zapisanych, -1 pri chybe.
+int MarkDeadAccounts(const std::vector<int>& ids) {
+    if (ids.empty()) {
+        return 0;
+    }
+
+    Pgsql pgsql;
+    PGconn* conn = pgsql.Get();
+    if (!conn) {
+        std::cerr << "Failed to connect to database for players_dead" << std::endl;
+        return -1;
+    }
+
+    std::string query = "INSERT INTO players_dead (account_id, deleted_at) SELECT unnest('{" +
+                        CreateIdString(ids) + "}'::int[]), now() ON CONFLICT DO NOTHING";
+
+    PgResultPtr result(PQexec(conn, query.c_str()));
+    if (result == nullptr || PQresultStatus(result.get()) != PGRES_COMMAND_OK) {
+        std::cerr << "Insert into players_dead failed: " << PQresultErrorMessage(result.get()) << std::endl;
+        return -1;
+    }
+    return std::atoi(PQcmdTuples(result.get()));
+}
+
 void WorkerThread(ThreadSafeQueue& queue, WN8Buffer& wn8_buffer, std::atomic<int>& processed,
-                  std::atomic<int>& missing_stats, std::atomic<int>& missing_vehicles, size_t batch_size) {
+                  std::atomic<int>& missing_stats, std::atomic<int>& missing_vehicles, DeadIds& dead_ids,
+                  size_t batch_size) {
     GetPlayersStats player_stats_api;
     GetPlayersVehicles vehicles_api;
 
@@ -340,7 +389,9 @@ void WorkerThread(ThreadSafeQueue& queue, WN8Buffer& wn8_buffer, std::atomic<int
         PlayersStats player_stats;
         Data_vehicle vehicles;
 
-        player_stats_api.Gets(id_string, &player_stats);
+        std::vector<int> null_ids;
+        player_stats_api.Gets(id_string, &player_stats, &null_ids);
+        dead_ids.Add(null_ids);
         vehicles_api.Gets(id_string, &vehicles);
 
         int local_skipped = 0;
@@ -392,6 +443,7 @@ public:
         std::atomic<int> processed(0);
         std::atomic<int> missing_stats(0);
         std::atomic<int> missing_vehicles(0);
+        DeadIds dead_ids;
 
         std::vector<std::thread> workers;
         workers.reserve(num_threads);
@@ -400,7 +452,8 @@ public:
 
         for (size_t i = 0; i < num_threads; i++) {
             workers.emplace_back(WorkerThread, std::ref(queue), std::ref(wn8_buffer), std::ref(processed),
-                                 std::ref(missing_stats), std::ref(missing_vehicles), batch_size);
+                                 std::ref(missing_stats), std::ref(missing_vehicles), std::ref(dead_ids),
+                                 batch_size);
         }
 
         for (auto& worker : workers) {
@@ -411,6 +464,24 @@ public:
         if (!remaining.empty()) {
             SaveWN8Values(remaining);
             std::cout << "Saved remaining " << remaining.size() << " WN8 values" << std::endl;
+        }
+
+        // Zmazane ucty (API vratilo null) -> players_dead, len s WN8_MARK_DEAD=1
+        std::vector<int> dead = dead_ids.Get();
+        int dead_marked = 0;
+        if (!dead.empty()) {
+            std::cout << "API vratilo null pre " << dead.size() << " uctov" << std::endl;
+            if (!ReadMarkDead()) {
+                std::cout << "WN8_MARK_DEAD nie je 1 - do players_dead nezapisujem" << std::endl;
+            }
+            else if (dead.size() > kMaxDeadPerRun) {
+                std::cout << "POZOR: viac ako " << kMaxDeadPerRun
+                          << " null uctov, pravdepodobne chyba API - do players_dead nezapisujem" << std::endl;
+            }
+            else {
+                dead_marked = MarkDeadAccounts(dead);
+                std::cout << "Zapisane do players_dead: " << dead_marked << std::endl;
+            }
         }
 
         auto end = std::chrono::high_resolution_clock::now();
@@ -441,7 +512,8 @@ public:
              << " Spracovane=" << processed.load()
              << " MissingStats=" << missing_stats.load()
              << " MissingVehicles=" << missing_vehicles.load()
-             << " Neaktivne=0";
+             << " Neaktivne=0"
+             << " Mrtve=" << dead_marked;
         return info.str();
     }
 
@@ -470,6 +542,11 @@ private:
             }
         }
         return static_cast<size_t>(kDefaultBatchSize);
+    }
+
+    bool ReadMarkDead() const {
+        const char* value = std::getenv("WN8_MARK_DEAD");
+        return value != nullptr && std::string(value) == "1";
     }
 
     size_t ReadLimit() const {

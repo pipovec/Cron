@@ -2,7 +2,9 @@
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include <stdlib.h>
+#include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <thread>
 
 // Limity v sekundach. Prepisatelne pri kompilacii (-DSENDCURL_TIMEOUT_SEC=...), pouziva test.
@@ -16,6 +18,19 @@
 // Pocet pokusov SendWOT pri sietovej chybe (timeout, spojenie zlyhalo) a pauza medzi nimi
 static const int kMaxNetAttempts = 3;
 static const int kNetRetryPauseSec = 10;
+// Najdlhsia pauza pri 407 REQUEST_LIMIT_EXCEEDED
+static const int kRateLimitMaxPauseSec = 60;
+
+// Cas do logu (lokalny), aby sa dali chyby API sparovat s inymi cronmi
+static string Timestamp()
+{
+    time_t now = time(nullptr);
+    tm tm_value;
+    localtime_r(&now, &tm_value);
+    char buf[20];
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm_value);
+    return string(buf);
+}
 
 SendCurl::SendCurl()
 {
@@ -147,6 +162,7 @@ string SendCurl::SendWOT(string method, string post)
     const char *postdata = tmp_post.c_str();
 
     int net_failures = 0;
+    int rate_limit_hits = 0; // po sebe iduce 407 v ramci tohto volania
 
     while (true)
     {
@@ -185,10 +201,26 @@ string SendCurl::SendWOT(string method, string post)
 
         if (status == "error")
         {
-            cout << "API chyba: " << js << endl;
-            cout << "Cakam 60 sekund a skusim znova..." << endl;
+            int code = 0;
+            if (js.contains("error") && js["error"].is_object() && js["error"].contains("code") &&
+                js["error"]["code"].is_number_integer())
+            {
+                code = js["error"]["code"].get<int>();
+            }
+
+            // 407 REQUEST_LIMIT_EXCEEDED: limit WG je za sekundu, staci kratka pauza (2, 4, 8 ... max 60 s).
+            // Ostatne chyby (504 SOURCE_NOT_AVAILABLE a pod.): 60 s ako doteraz.
+            int pause_sec = 60;
+            if (code == 407)
+            {
+                pause_sec = std::min(kRateLimitMaxPauseSec, 2 << std::min(rate_limit_hits, 5));
+                ++rate_limit_hits;
+            }
+
+            cout << Timestamp() << " API chyba: " << js << endl;
+            cout << "Cakam " << pause_sec << " sekund a skusim znova..." << endl;
             js.clear();
-            this_thread::sleep_for(chrono::seconds(60));
+            this_thread::sleep_for(chrono::seconds(pause_sec));
             continue;
         }
 

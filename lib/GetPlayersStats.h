@@ -6,6 +6,7 @@
 #include "./GetPlayersStats.h"
 #include "./SendCurl.h"
 #include <unordered_map>
+#include <vector>
 #include <iostream>
 
 using namespace std;
@@ -30,7 +31,8 @@ class GetPlayersStats {
 
 
 public:
-    void Gets(string account_ids, PlayersStats *playerStat);
+    // null_ids (volitelne): sem sa pridaju account_id, pre ktore API vratilo null (zmazany ucet)
+    void Gets(string account_ids, PlayersStats *playerStat, std::vector<int> *null_ids = nullptr);
 
 
 private:
