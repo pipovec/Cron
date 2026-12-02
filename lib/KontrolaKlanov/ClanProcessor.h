@@ -76,10 +76,15 @@ public:
     // Odstrani z clan_all_empty klany, ktore prisli z API s clenmi (omylom oznacene ako prazdne)
     void UnmarkActiveClans();
 
-    // Ziska pocet neaktivnych klanov
+    // Ziska pocet neaktivnych klanov (vratane tych, ktore uz su v clan_all_empty)
     int GetInactiveClansCount() const;
 
+    // Pocet klanov, ktore MarkInactiveClans v tomto behu novo zapisal do clan_all_empty
+    int GetNewlyMarkedCount() const { return newly_marked_; }
+
 private:
+    int newly_marked_ = 0;
+
     // Porovnanie dvoch klanov
     bool NeedsUpdate(const ClanData& new_data, const ClanData& old_data) const;
 };

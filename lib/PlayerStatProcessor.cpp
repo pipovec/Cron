@@ -881,20 +881,12 @@ int RunJob(const JobConfig &config)
          << "Typ=" << config.stat_type_name
          << " Kola=" << kolo
          << " Cas=" << secs << "s"
-         << " Klany=0"
+         // Polia, ktore boli vzdy 0 (Klany, Prichody, ... Neaktivne), su vynechane: info v cron_log
+         // ma max. 255 znakov a riadok sa uz orezaval (aj priznak Mongo=.../CHYBA by sa stratil).
          << " Hraci=" << spracovanych
-         << " Prichody=0"
-         << " Odchody=0"
-         << " NoveID=0"
-         << " Nicky=0"
-         << " Ukoncene=0"
-         << " Updaty=0"
-         << " Inserty=0"
          << " Spracovane=" << spracovanych
-         << " MissingStats=0"
-         << " MissingVehicles=0"
-         << " Neaktivne=0"
-         << " MrtviHraci=" << mrtvi;
+         << " MrtviHraci=" << mrtvi
+         << " Opakovania=" << SendCurl::RetryCount();
     if (config.write_mongo)
         info << " Mongo=" << mongo_info;
     cron_log.SetInfo(info.str());

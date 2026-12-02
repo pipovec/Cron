@@ -27,6 +27,9 @@ class SendCurl
             SendCurl &operator=(const SendCurl &) = delete;
             string SendWGN(string method, string post);
             string SendWOT(string method, string post);
+            // Pocet poziadaviek SendWOT, ktore sa po chybe (API 407/504..., siet, zly JSON) opakovali,
+            // spolu za cely proces. Chyby= v statistikach pocita len to, co zlyhalo aj po opakovani.
+            static int RetryCount();
             ~SendCurl();
             
     

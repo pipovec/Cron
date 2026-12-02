@@ -3,6 +3,7 @@
 #include <iostream>
 #include <stdlib.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <thread>
@@ -18,6 +19,14 @@
 // Pocet pokusov SendWOT pri sietovej chybe (timeout, spojenie zlyhalo) a pauza medzi nimi
 static const int kMaxNetAttempts = 3;
 static const int kNetRetryPauseSec = 10;
+// Opakovane poziadavky SendWOT za cely proces (vsetky vlakna)
+static std::atomic<int> g_retry_count{0};
+
+int SendCurl::RetryCount()
+{
+    return g_retry_count.load();
+}
+
 // Najdlhsia pauza pri 407 REQUEST_LIMIT_EXCEEDED
 static const int kRateLimitMaxPauseSec = 60;
 
@@ -176,6 +185,7 @@ string SendCurl::SendWOT(string method, string post)
             {
                 throw; // po poslednom pokuse chybu posunieme volajucemu
             }
+            g_retry_count.fetch_add(1);
             cout << "SendWOT sietova chyba (" << e << "), pokus " << net_failures << "/" << kMaxNetAttempts
                  << ", cakam " << kNetRetryPauseSec << " sekund..." << endl;
             this_thread::sleep_for(chrono::seconds(kNetRetryPauseSec));
@@ -191,6 +201,7 @@ string SendCurl::SendWOT(string method, string post)
         }
         catch (json::parse_error &e)
         {
+            g_retry_count.fetch_add(1);
             cout << "SendWOT parse error: " << e.what() << endl;
             cout << "Cakam 60 sekund a skusim znova..." << endl;
             this_thread::sleep_for(chrono::seconds(60));
@@ -217,6 +228,7 @@ string SendCurl::SendWOT(string method, string post)
                 ++rate_limit_hits;
             }
 
+            g_retry_count.fetch_add(1);
             cout << Timestamp() << " API chyba: " << js << endl;
             cout << "Cakam " << pause_sec << " sekund a skusim znova..." << endl;
             js.clear();

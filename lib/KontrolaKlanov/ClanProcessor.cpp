@@ -239,7 +239,7 @@ void ClanProcessor::MarkInactiveClans() {
 
     if(!missing_clans.empty()) {
         cout << "Najdenych " << missing_clans.size()
-             << " klanov, ktore vobec neprisli z API" << endl;
+             << " klanov z clan_all, ktore uz nie su v zozname klanov WG (rozpustene, aj stare)" << endl;
         all_inactive_clans.insert(all_inactive_clans.end(),
                                  missing_clans.begin(),
                                  missing_clans.end());
@@ -269,10 +269,13 @@ void ClanProcessor::MarkInactiveClans() {
         cerr << "Chyba pri zapisovani neaktivnych klanov: "
              << PQresultErrorMessage(result) << endl;
     } else {
-        cout << "Celkom zapisanych " << all_inactive_clans.size()
-             << " neaktivnych klanov do clan_all_empty" << endl;
-        cout << "  - Rozpustene (bez dat): " << disbanded_clans.size() << endl;
-        cout << "  - Chybaju v API: " << missing_clans.size() << endl;
+        // Klany, ktore uz WG nevracia (rozpustene), su v clan_all trvalo - "neprisli z API" je preto
+        // kumulativny pocet (~34 tis.), nie chyba. Novo oznacenych je len par za noc.
+        newly_marked_ = atoi(PQcmdTuples(result));
+        cout << "Neaktivne klany spolu: " << all_inactive_clans.size()
+             << ", novo zapisanych do clan_all_empty: " << newly_marked_ << endl;
+        cout << "  - Rozpustene (prisli z API bez dat): " << disbanded_clans.size() << endl;
+        cout << "  - Uz nie su v zozname klanov WG (spolu, aj stare): " << missing_clans.size() << endl;
     }
 
     PQclear(result);

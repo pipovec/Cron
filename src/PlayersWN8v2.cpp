@@ -513,7 +513,8 @@ public:
              << " MissingStats=" << missing_stats.load()
              << " MissingVehicles=" << missing_vehicles.load()
              << " Neaktivne=0"
-             << " Mrtve=" << dead_marked;
+             << " Mrtve=" << dead_marked
+             << " Opakovania=" << SendCurl::RetryCount();
         return info.str();
     }
 

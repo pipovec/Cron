@@ -386,7 +386,8 @@ int main()
     info << "STATISTIKA SPRACOVANIA Typ=PlayersVehicleDelta Hraci=" << sh.processed.load()
          << " Baseline=" << sh.baseline.load() << " Podozrive=" << sh.suspicious.load()
          << " Riadky=" << sh.daily_rows.load() << " Pokrytie=" << static_cast<int>(coverage)
-         << " Chyby=" << sh.failed_batches.load();
+         << " Chyby=" << sh.failed_batches.load()
+         << " Opakovania=" << SendCurl::RetryCount();
     cron_log.SetInfo(info.str());
 
     if (sh.db_error)

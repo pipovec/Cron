@@ -196,7 +196,9 @@ public:
              << " Spracovane=" << processed_clans_count_
              << " MissingStats=0"
              << " MissingVehicles=0"
-             << " Neaktivne=" << inactive_count;
+             // Neaktivne = novo oznacene v tomto behu; NeaktivneSpolu = vsetky (kumulativne, aj stare)
+             << " Neaktivne=" << processor_.GetNewlyMarkedCount()
+             << " NeaktivneSpolu=" << inactive_count;
         run_summary_ = info.str();
 
         return 0;

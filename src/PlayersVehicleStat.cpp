@@ -242,7 +242,8 @@ int main(int argc, char **argv)
     std::ostringstream info;
     info << "STATISTIKA SPRACOVANIA Typ=PlayersVehicleStat Rezim=" << mode << " Hraci=" << sh.players.load()
          << " Vlozenych=" << sh.inserted.load() << " Aktualizovanych=" << sh.updated.load()
-         << " Mrtvych=" << sh.dead.load() << " Preskocenych=" << sh.failed.load();
+         << " Mrtvych=" << sh.dead.load() << " Preskocenych=" << sh.failed.load()
+         << " Opakovania=" << SendCurl::RetryCount();
     cron_log.SetInfo(info.str());
 
     if (sh.db_error)
