@@ -46,6 +46,42 @@ static void ExtendCooldown(int seconds)
     }
 }
 
+// Proaktivny limit: WG povoluje 20 poziadaviek/s na application_id. Drzime sa pod nim (default 18/s,
+// rezerva pre ine crony na tom istom kluci); prepisat sa da cez WG_MAX_RPS. Sloty sa rezervuju pod
+// zamkom, takze limit plati spolocne pre vsetky vlakna procesu.
+static std::mutex g_rate_mutex;
+static std::chrono::steady_clock::time_point g_next_slot{};
+
+static std::chrono::nanoseconds RequestInterval()
+{
+    static const std::chrono::nanoseconds interval = []
+    {
+        double rps = 18.0;
+        if (const char *v = getenv("WG_MAX_RPS"))
+        {
+            double parsed = atof(v);
+            if (parsed > 0.0)
+            {
+                rps = parsed;
+            }
+        }
+        return std::chrono::nanoseconds(static_cast<long long>(1e9 / rps));
+    }();
+    return interval;
+}
+
+static void WaitForRateSlot()
+{
+    std::chrono::steady_clock::time_point slot;
+    {
+        std::lock_guard<std::mutex> lock(g_rate_mutex);
+        auto now = std::chrono::steady_clock::now();
+        slot = std::max(now, g_next_slot);
+        g_next_slot = slot + RequestInterval();
+    }
+    std::this_thread::sleep_until(slot);
+}
+
 static void WaitForCooldown()
 {
     while (true)
@@ -156,6 +192,7 @@ string SendCurl::SendWGN(string method, string post)
     const char *postdata = tmp_post.c_str();
 
     string data;
+    WaitForRateSlot();
     data = this->SendRequest(url, postdata);
 
     tmp_post.clear();
@@ -210,6 +247,7 @@ string SendCurl::SendWOT(string method, string post)
     while (true)
     {
         WaitForCooldown();
+        WaitForRateSlot();
         try
         {
             data = this->SendRequest(url, postdata);
