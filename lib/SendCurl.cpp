@@ -7,6 +7,7 @@
 #include <chrono>
 #include <ctime>
 #include <thread>
+#include <mutex>
 
 // Limity v sekundach. Prepisatelne pri kompilacii (-DSENDCURL_TIMEOUT_SEC=...), pouziva test.
 #ifndef SENDCURL_CONNECT_TIMEOUT_SEC
@@ -29,6 +30,38 @@ int SendCurl::RetryCount()
 
 // Najdlhsia pauza pri 407 REQUEST_LIMIT_EXCEEDED
 static const int kRateLimitMaxPauseSec = 60;
+
+// Spolocna pauza pre vsetky vlakna: limit WG plati na application_id, takze ak jedno vlakno dostane
+// 407, ostatne nemaju zmysel dalej posielat (inak kazde vlakno opakuje po 2 s a limit drzi dalej).
+static std::mutex g_cooldown_mutex;
+static std::chrono::steady_clock::time_point g_cooldown_until{};
+
+static void ExtendCooldown(int seconds)
+{
+    std::lock_guard<std::mutex> lock(g_cooldown_mutex);
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    if (until > g_cooldown_until)
+    {
+        g_cooldown_until = until;
+    }
+}
+
+static void WaitForCooldown()
+{
+    while (true)
+    {
+        std::chrono::steady_clock::time_point until;
+        {
+            std::lock_guard<std::mutex> lock(g_cooldown_mutex);
+            until = g_cooldown_until;
+        }
+        if (std::chrono::steady_clock::now() >= until)
+        {
+            return;
+        }
+        std::this_thread::sleep_until(until);
+    }
+}
 
 // Cas do logu (lokalny), aby sa dali chyby API sparovat s inymi cronmi
 static string Timestamp()
@@ -172,9 +205,11 @@ string SendCurl::SendWOT(string method, string post)
 
     int net_failures = 0;
     int rate_limit_hits = 0; // po sebe iduce 407 v ramci tohto volania
+    int other_errors = 0;    // po sebe iduce ine chyby API (504 ...) v ramci tohto volania
 
     while (true)
     {
+        WaitForCooldown();
         try
         {
             data = this->SendRequest(url, postdata);
@@ -220,20 +255,26 @@ string SendCurl::SendWOT(string method, string post)
             }
 
             // 407 REQUEST_LIMIT_EXCEEDED: limit WG je za sekundu, staci kratka pauza (2, 4, 8 ... max 60 s).
-            // Ostatne chyby (504 SOURCE_NOT_AVAILABLE a pod.): 60 s ako doteraz.
-            int pause_sec = 60;
+            // Pauza plati pre vsetky vlakna (ExtendCooldown).
+            // Ostatne chyby (504 SOURCE_NOT_AVAILABLE a pod.): 15, 30, 60 s (max 60 s).
+            int pause_sec;
             if (code == 407)
             {
                 pause_sec = std::min(kRateLimitMaxPauseSec, 2 << std::min(rate_limit_hits, 5));
                 ++rate_limit_hits;
             }
+            else
+            {
+                pause_sec = std::min(60, 15 << std::min(other_errors, 2));
+                ++other_errors;
+            }
+            ExtendCooldown(pause_sec);
 
             g_retry_count.fetch_add(1);
-            cout << Timestamp() << " API chyba: " << js << endl;
+            cout << Timestamp() << " API chyba (prechodna, opakujem): " << js << endl;
             cout << "Cakam " << pause_sec << " sekund a skusim znova..." << endl;
             js.clear();
-            this_thread::sleep_for(chrono::seconds(pause_sec));
-            continue;
+            continue; // pauzu dodrzi WaitForCooldown() na zaciatku cyklu
         }
 
         js.clear();
