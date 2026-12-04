@@ -8,6 +8,11 @@
 #include <ctime>
 #include <thread>
 #include <mutex>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <cstdint>
 
 // Limity v sekundach. Prepisatelne pri kompilacii (-DSENDCURL_TIMEOUT_SEC=...), pouziva test.
 #ifndef SENDCURL_CONNECT_TIMEOUT_SEC
@@ -31,30 +36,23 @@ int SendCurl::RetryCount()
 // Najdlhsia pauza pri 407 REQUEST_LIMIT_EXCEEDED
 static const int kRateLimitMaxPauseSec = 60;
 
-// Spolocna pauza pre vsetky vlakna: limit WG plati na application_id, takze ak jedno vlakno dostane
-// 407, ostatne nemaju zmysel dalej posielat (inak kazde vlakno opakuje po 2 s a limit drzi dalej).
-static std::mutex g_cooldown_mutex;
-static std::chrono::steady_clock::time_point g_cooldown_until{};
+// Zdielany limiter pre VSETKY procesy: WG povoluje 20 poziadaviek/s na application_id, bez ohladu na to,
+// kolko cronov naraz bezi. Stav (najskorsi volny slot a spolocna pauza po 407/504) je v subore
+// WG_RATE_FILE (default /tmp/wg_rate_limit.state), pristup chrani flock. Casy su CLOCK_MONOTONIC,
+// ktory je spolocny pre cely system. Ak sa subor nepodari otvorit, limiter funguje len v ramci procesu.
+// Default 18 poziadaviek/s (rezerva), prepisatelne cez WG_MAX_RPS.
+static std::mutex g_gate_mutex; // flock medzi vlaknami toho isteho procesu neblokuje, preto aj mutex
 
-static void ExtendCooldown(int seconds)
+static int64_t MonoNowNs()
 {
-    std::lock_guard<std::mutex> lock(g_cooldown_mutex);
-    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    if (until > g_cooldown_until)
-    {
-        g_cooldown_until = until;
-    }
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
 }
 
-// Proaktivny limit: WG povoluje 20 poziadaviek/s na application_id. Drzime sa pod nim (default 18/s,
-// rezerva pre ine crony na tom istom kluci); prepisat sa da cez WG_MAX_RPS. Sloty sa rezervuju pod
-// zamkom, takze limit plati spolocne pre vsetky vlakna procesu.
-static std::mutex g_rate_mutex;
-static std::chrono::steady_clock::time_point g_next_slot{};
-
-static std::chrono::nanoseconds RequestInterval()
+static int64_t RequestIntervalNs()
 {
-    static const std::chrono::nanoseconds interval = []
+    static const int64_t interval = []
     {
         double rps = 18.0;
         if (const char *v = getenv("WG_MAX_RPS"))
@@ -65,38 +63,93 @@ static std::chrono::nanoseconds RequestInterval()
                 rps = parsed;
             }
         }
-        return std::chrono::nanoseconds(static_cast<long long>(1e9 / rps));
+        return static_cast<int64_t>(1e9 / rps);
     }();
     return interval;
 }
 
-static void WaitForRateSlot()
+struct GateState
 {
-    std::chrono::steady_clock::time_point slot;
+    int64_t next_slot_ns;      // najskorsi cas, kedy sa smie poslat dalsia poziadavka
+    int64_t cooldown_until_ns; // spolocna pauza po 407/504
+};
+
+// Vykona operaciu nad zdielanym stavom pod zamkom. Zlyhanie suboru -> stav len v procese.
+template <typename Fn>
+static void WithGate(Fn fn)
+{
+    static GateState local{};
+    static int fd = []
     {
-        std::lock_guard<std::mutex> lock(g_rate_mutex);
-        auto now = std::chrono::steady_clock::now();
-        slot = std::max(now, g_next_slot);
-        g_next_slot = slot + RequestInterval();
+        const char *path = getenv("WG_RATE_FILE");
+        int f = open(path ? path : "/tmp/wg_rate_limit.state", O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        if (f >= 0)
+        {
+            fchmod(f, 0666); // aby ho mohli pouzivat aj procesy inych uzivatelov
+        }
+        return f;
+    }();
+
+    std::lock_guard<std::mutex> lock(g_gate_mutex);
+    GateState st{0, 0};
+    bool shared = fd >= 0 && flock(fd, LOCK_EX) == 0;
+    if (shared)
+    {
+        if (pread(fd, &st, sizeof(st), 0) != static_cast<ssize_t>(sizeof(st)))
+        {
+            st = GateState{0, 0};
+        }
     }
-    std::this_thread::sleep_until(slot);
+    else
+    {
+        st = local;
+    }
+
+    // Po restarte stroja by v subore zostal cas z "buducnosti" - zahodime ho
+    const int64_t now = MonoNowNs();
+    const int64_t kMaxAhead = 300LL * 1000000000LL;
+    if (st.next_slot_ns > now + kMaxAhead) st.next_slot_ns = 0;
+    if (st.cooldown_until_ns > now + kMaxAhead) st.cooldown_until_ns = 0;
+
+    fn(st, now);
+
+    if (shared)
+    {
+        if (pwrite(fd, &st, sizeof(st), 0) != static_cast<ssize_t>(sizeof(st)))
+        {
+            // nezapisane - dalsi proces zacne s predchadzajucim stavom, limit sa len mierne uvolni
+        }
+        flock(fd, LOCK_UN);
+    }
+    else
+    {
+        local = st;
+    }
 }
 
-static void WaitForCooldown()
+// Pred kazdou poziadavkou: rezervuje slot (spolocny pre vsetky procesy a vlakna) a pocka naň
+static void WaitForRateSlot()
 {
-    while (true)
+    int64_t slot = 0;
+    WithGate([&](GateState &st, int64_t now)
     {
-        std::chrono::steady_clock::time_point until;
-        {
-            std::lock_guard<std::mutex> lock(g_cooldown_mutex);
-            until = g_cooldown_until;
-        }
-        if (std::chrono::steady_clock::now() >= until)
-        {
-            return;
-        }
-        std::this_thread::sleep_until(until);
+        slot = std::max({now, st.next_slot_ns, st.cooldown_until_ns});
+        st.next_slot_ns = slot + RequestIntervalNs();
+    });
+    const int64_t wait = slot - MonoNowNs();
+    if (wait > 0)
+    {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(wait));
     }
+}
+
+// Po 407/504: spolocna pauza pre vsetky procesy (nikdy ju neskracuje)
+static void ExtendCooldown(int seconds)
+{
+    WithGate([&](GateState &st, int64_t now)
+    {
+        st.cooldown_until_ns = std::max<int64_t>(st.cooldown_until_ns, now + static_cast<int64_t>(seconds) * 1000000000LL);
+    });
 }
 
 // Cas do logu (lokalny), aby sa dali chyby API sparovat s inymi cronmi
@@ -246,7 +299,6 @@ string SendCurl::SendWOT(string method, string post)
 
     while (true)
     {
-        WaitForCooldown();
         WaitForRateSlot();
         try
         {
@@ -293,7 +345,7 @@ string SendCurl::SendWOT(string method, string post)
             }
 
             // 407 REQUEST_LIMIT_EXCEEDED: limit WG je za sekundu, staci kratka pauza (2, 4, 8 ... max 60 s).
-            // Pauza plati pre vsetky vlakna (ExtendCooldown).
+            // Pauza plati pre vsetky vlakna (ExtendCooldown, zdielana medzi procesmi).
             // Ostatne chyby (504 SOURCE_NOT_AVAILABLE a pod.): 15, 30, 60 s (max 60 s).
             int pause_sec;
             if (code == 407)
@@ -312,7 +364,7 @@ string SendCurl::SendWOT(string method, string post)
             cout << Timestamp() << " API chyba (prechodna, opakujem): " << js << endl;
             cout << "Cakam " << pause_sec << " sekund a skusim znova..." << endl;
             js.clear();
-            continue; // pauzu dodrzi WaitForCooldown() na zaciatku cyklu
+            continue; // pauzu dodrzi WaitForRateSlot() na zaciatku cyklu
         }
 
         js.clear();
