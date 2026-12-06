@@ -8,6 +8,9 @@
  * Tento program pre nich porovna nick v players_all s WoT API (/account/info/) a rozdiely opravi
  * cez PlayerNick::SyncNick (uvolni nick u inych uctov, historia do players_nick, novy nick).
  *
+ * Z tej istej odpovede API sa doplna aj players_stat_all.global_rating (len ucty, ktore uz maju riadok
+ * v players_stat_all a ktorych hodnota sa lisi; ucty bez global_rating v odpovedi sa preskakuju).
+ *
  * Ucty v players_dead sa preskakuju. Ucty, ktore API vrati ako neexistujuce, sa len spocitaju
  * (nemaze ich - na to je PlayersNickCheck a delete_dead_players.sh). Ucty bez odpovede API sa neriesia.
  *
@@ -47,7 +50,46 @@ struct Account
     bool fetched = false;
     bool exists = false;
     std::string nick_api;
+    bool has_gr = false;
+    long long global_rating = 0;
 };
+
+// players_stat_all.global_rating: aplikuje (alebo v reporte len spocita) riadky, kde sa hodnota lisi.
+// Vrati pocet riadkov, -1 pri chybe DB.
+long long SyncGlobalRating(PGconn *conn, const std::vector<Account> &acc, bool apply)
+{
+    std::string ids = "{", vals = "{";
+    bool first = true;
+    for (const Account &a : acc)
+    {
+        if (!a.fetched || !a.exists || !a.has_gr)
+            continue;
+        ids += (first ? "" : ",") + std::to_string(a.id);
+        vals += (first ? "" : ",") + std::to_string(a.global_rating);
+        first = false;
+    }
+    if (first)
+        return 0;
+    ids += "}";
+    vals += "}";
+
+    const char *params[2] = {ids.c_str(), vals.c_str()};
+    const char *sql =
+        apply ? "WITH u AS (UPDATE players_stat_all t SET global_rating = v.g "
+                "FROM unnest($1::bigint[], $2::bigint[]) AS v(id, g) "
+                "WHERE t.account_id = v.id AND t.global_rating IS DISTINCT FROM v.g RETURNING 1) "
+                "SELECT count(*) FROM u"
+              : "SELECT count(*) FROM players_stat_all t, unnest($1::bigint[], $2::bigint[]) AS v(id, g) "
+                "WHERE t.account_id = v.id AND t.global_rating IS DISTINCT FROM v.g";
+    PGresult *r = PQexecParams(conn, sql, 2, nullptr, params, nullptr, nullptr, 0);
+    long long n = -1;
+    if (PQresultStatus(r) == PGRES_TUPLES_OK)
+        n = std::atoll(PQgetvalue(r, 0, 0));
+    else
+        std::cerr << "Chyba global_rating: " << PQresultErrorMessage(r) << std::endl;
+    PQclear(r);
+    return n;
+}
 
 long long EnvLL(const char *name, long long def)
 {
@@ -118,7 +160,7 @@ int Run(std::string &info)
         std::string raw;
         try
         {
-            raw = send.SendWOT("/account/info/", "&fields=nickname&account_id=" + ids);
+            raw = send.SendWOT("/account/info/", "&fields=nickname,global_rating&account_id=" + ids);
         }
         catch (const std::string &e)
         {
@@ -152,6 +194,11 @@ int Run(std::string &info)
             {
                 acc[i].exists = true;
                 acc[i].nick_api = (*it)["nickname"].get<std::string>();
+                if (it->contains("global_rating") && (*it)["global_rating"].is_number_integer())
+                {
+                    acc[i].has_gr = true;
+                    acc[i].global_rating = (*it)["global_rating"].get<long long>();
+                }
             }
         }
     }
@@ -188,6 +235,12 @@ int Run(std::string &info)
             skipped++;
     }
 
+    // global_rating z tej istej odpovede API (nezavisle od nicku)
+    const long long gr_changed = SyncGlobalRating(conn, acc, apply);
+    if (gr_changed < 0)
+        db_err++;
+
+    std::cout << "global_rating: " << (apply ? "zapisane " : "na zmenu ") << std::max(gr_changed, 0LL) << std::endl;
     std::cout << "Zhodne " << same << ", ine nicky " << differ << ", neexistuje " << gone << ", bez odpovede "
               << no_reply << std::endl;
     if (apply)
@@ -198,7 +251,7 @@ int Run(std::string &info)
 
     info = std::string("OK diel ") + std::to_string(slice) + "/" + std::to_string(days) + ", uctov " +
            std::to_string(acc.size()) + ", ine " + std::to_string(differ) + ", zapisane " + std::to_string(written) +
-           ", neexistuje " + std::to_string(gone) + ", bez odpovede " + std::to_string(no_reply) +
+           ", global_rating " + std::to_string(std::max(gr_changed, 0LL)) + ", neexistuje " + std::to_string(gone) + ", bez odpovede " + std::to_string(no_reply) +
            (apply ? "" : " (report)");
     if (api_error || db_err > 0)
     {
