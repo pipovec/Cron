@@ -42,6 +42,7 @@
 #include <string>
 #include <vector>
 
+#include "./lib/CronLog.h"
 #include "./lib/Pgsql.h"
 #include "./lib/SendCurl.h"
 
@@ -178,7 +179,7 @@ static bool Apply(PGconn *conn, const std::vector<Account> &acc, ApplyStats *st)
     return ok;
 }
 
-int main()
+static int Run(std::string &info)
 {
     const long long limit = std::getenv("NICK_LIMIT") ? std::atoll(std::getenv("NICK_LIMIT")) : 0;
     const bool apply = std::getenv("NICK_APPLY") && std::string(std::getenv("NICK_APPLY")) == "1";
@@ -188,6 +189,7 @@ int main()
     if (conn == nullptr)
     {
         std::cerr << "Bez spojenia s databazou" << std::endl;
+        info = "CHYBA: bez spojenia s databazou";
         return 1;
     }
 
@@ -325,8 +327,11 @@ int main()
         std::cout << "  " << verdict << ": " << n << "\n";
 
     int rc = api_error ? 1 : 0;
+    const std::string api_note = api_error ? " CHYBA_API" : "";
     if (!apply)
     {
+        info = "OK report: uctov " + std::to_string(acc.size()) + ", skupin " + std::to_string(groups.size()) +
+               api_note;
         std::cout << "Rezim len report: nic sa nezapisovalo (zapis: NICK_APPLY=1)." << std::endl;
         return rc;
     }
@@ -335,10 +340,25 @@ int main()
     if (!Apply(conn, acc, &st))
     {
         std::cerr << "Zapis zlyhal, transakcia vratena, nic sa nezmenilo." << std::endl;
+        info = "CHYBA: zapis zlyhal, transakcia vratena";
         return 1;
     }
     std::cout << "Zapisane: premenovanych nickov " << st.renamed << ", novych v players_dead " << st.dead_inserted
               << " (uz tam boli " << st.dead_already << "), kolizii " << st.collisions
               << ", zmenene medzitym " << st.changed_meanwhile << std::endl;
+    info = std::string(rc ? "CHYBA_API " : "OK ") + "uctov " + std::to_string(acc.size()) + ", skupin " +
+           std::to_string(groups.size()) + ", premenovanych " + std::to_string(st.renamed) + ", players_dead +" +
+           std::to_string(st.dead_inserted) + ", kolizii " + std::to_string(st.collisions);
+    return rc;
+}
+
+int main()
+{
+    CronLog::ScopedRun cron_log("cplusplus:PlayersNickCheck");
+    std::string info = "OK";
+    int rc = Run(info);
+    if (rc != 0 && info == "OK")
+        info = "CHYBA: rc=" + std::to_string(rc);
+    cron_log.SetInfo(info);
     return rc;
 }
