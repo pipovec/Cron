@@ -72,6 +72,42 @@ bool Rename(PGconn *conn, int account_id, const string &old_name, const string &
     return true;
 }
 
+bool SyncNick(PGconn *conn, int account_id, const string &expected_old, bool old_is_null, const string &new_name,
+              bool *changed)
+{
+    *changed = false;
+    if (!BeginAndRelease(conn, account_id, new_name))
+        return false;
+
+    const string id = to_string(account_id);
+    const char *p[3] = {id.c_str(), old_is_null ? nullptr : expected_old.c_str(), new_name.c_str()};
+
+    // cur: ucet s clan_id 0/NULL a nezmenenym nickom; hist: historia stareho nicku; UPDATE: novy nick
+    PGresult *r = PQexecParams(
+        conn,
+        "WITH cur AS (SELECT nickname FROM players_all WHERE account_id = $1::int "
+        "AND (clan_id IS NULL OR clan_id = 0) AND (nickname IS NULL OR nickname IS NOT DISTINCT FROM $2::text) "
+        "FOR UPDATE), "
+        "hist AS (INSERT INTO players_nick (account_id, nick) SELECT $1::int, nickname FROM cur "
+        "WHERE nickname IS NOT NULL) "
+        "UPDATE players_all SET nickname = $3 WHERE account_id = $1::int AND EXISTS (SELECT 1 FROM cur)",
+        3, nullptr, p, nullptr, nullptr, 0);
+    bool ok = PQresultStatus(r) == PGRES_COMMAND_OK;
+    if (ok)
+        *changed = atoi(PQcmdTuples(r)) > 0;
+    else
+        cout << "Chyba SyncNick: " << PQresultErrorMessage(r) << endl;
+    PQclear(r);
+
+    if (!ok || !Run(conn, "COMMIT", 0, nullptr, "COMMIT"))
+    {
+        Rollback(conn);
+        *changed = false;
+        return false;
+    }
+    return true;
+}
+
 bool InsertPlayer(PGconn *conn, int account_id, int clan_id, const string &nickname)
 {
     if (!BeginAndRelease(conn, account_id, nickname))

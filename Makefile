@@ -17,7 +17,7 @@ OBJDIR := obj
 PROGRAMS := Players PlayersStatAll PlayersStatNaborNew \
             PlayersStatAktualneOdchody PlayersStatAktualneOdchodyPl \
             PlayersStatDeparturesGermany PlayersWN8v2 KontrolaKlanov Vehicles \
-            PlayersVehicleSnapshot PlayersVehicleDelta PlayersWN8Recent PlayersVehicleStat PlayersNickCheck
+            PlayersVehicleSnapshot PlayersVehicleDelta PlayersWN8Recent PlayersVehicleStat PlayersNickCheck PlayersNickSync
 
 STAT_LIBS := lib/Pgsql.cpp lib/SendCurl.cpp lib/PlayerStatProcessor.cpp
 
@@ -64,6 +64,9 @@ PlayersVehicleStat_LDLIBS := -lpq -lcurl -lpthread
 
 PlayersNickCheck_SRCS   := src/PlayersNickCheck.cpp lib/Pgsql.cpp lib/SendCurl.cpp
 PlayersNickCheck_LDLIBS := -lpq -lcurl
+
+PlayersNickSync_SRCS   := src/PlayersNickSync.cpp lib/Pgsql.cpp lib/SendCurl.cpp lib/PlayerNick.cpp
+PlayersNickSync_LDLIBS := -lpq -lcurl
 
 # Kazdy program ma vlastny podadresar obj/<Name>/, aby sa nemiesali rozne flagy.
 define PROG_template
